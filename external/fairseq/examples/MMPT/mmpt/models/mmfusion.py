@@ -516,6 +516,7 @@ class MMFusionShare(MMFusion):
 
 class MMFusionSeparate(MMFusionShare):
     def forward_text_prefix(self, caps, cmasks, split_layer=10):
+        """Encode each caption once, keeping the token positions used by VideoCLIP."""
         encoder = self.text_encoder
         if not 0 <= split_layer < len(encoder.encoder.layer):
             raise ValueError("Text split must leave at least one suffix layer")
@@ -530,6 +531,7 @@ class MMFusionSeparate(MMFusionShare):
         return hidden, mask, pool
 
     def forward_text_suffix(self, hidden_states, attention_mask, pool_mask, prompt=None, split_layer=10):
+        """Insert the candidate prompt after CLS and pool the caption tokens and final SEP."""
         hidden = hidden_states
         if prompt is not None:
             hidden = torch.cat((hidden[:, :1], prompt.to(hidden.dtype), hidden[:, 1:]), dim=1)

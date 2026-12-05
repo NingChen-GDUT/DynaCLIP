@@ -87,8 +87,7 @@ class MMFusionNLG(MMFusion):
         eos_token_id=None,
         **kwargs
     ):
-        # a simplified interface from
-        # https://huggingface.co/transformers/v3.4.0/_modules/transformers/generation_utils.html#GenerationMixin.generate
+        # Simplified interface to transformers.generation_utils.GenerationMixin.generate.
 
         # caps now only have
         # [CLS], [SEP] (for video) and [CLS] (as bos_token)
