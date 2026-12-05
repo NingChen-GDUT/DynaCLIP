@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from experiments import run_benchmarks_v3 as runner
-from experiments.run_benchmarks_v3 import ALLOCATOR, GB, Job, admission, ready_jobs
+from experiments import run_benchmarks as runner
+from experiments.run_benchmarks import ALLOCATOR, GB, Job, admission, ready_jobs
 
 
 class TestParallelScheduler(unittest.TestCase):

@@ -128,7 +128,7 @@ class TestHighLayerPrompt(unittest.TestCase):
     def setUp(self):
         torch.manual_seed(42)
         self.config = OmegaConf.create(dict(batch_size=3, d_model=12, prompt_length=3, moe_n_experts=4,
-                                           moe_top_k=2, contrastive_lambda=1., apmoe_version=3,
+                                           moe_top_k=2, contrastive_lambda=1., apmoe_mode='upper_layer',
                                            noise_std=0., train_pair_batch_size=8))
         self.model = DynaCLIP(self.config, TinyVideoCLIP(12))
         self.batch = {}
@@ -141,7 +141,7 @@ class TestHighLayerPrompt(unittest.TestCase):
             self.batch['vfeats'+suffix] = torch.randn(3,12,requires_grad=True)
             self.batch['vmasks'+suffix] = torch.ones(3,1,dtype=torch.bool)
 
-    def test_v3_prefix_position_and_all_pair_scores(self):
+    def test_upper_layer_prefix_position_and_all_pair_scores(self):
         m = self.model.eval()
         b = self.batch
         with torch.no_grad():
@@ -167,7 +167,7 @@ class TestHighLayerPrompt(unittest.TestCase):
             moved,_ = m.evaluation_scores([m(b)],pair_batch_size=5)
             torch.testing.assert_close(moved,sim.roll(1,1))
 
-    def test_v3_prompt_scales_and_backward(self):
+    def test_upper_layer_prompt_scales_and_backward(self):
         m = self.model
         m.model.text_encoder.embeddings.word_embeddings.requires_grad_(False)
         m.model.text_encoder.encoder.layer[:5].requires_grad_(False)
@@ -192,19 +192,19 @@ class TestHighLayerPrompt(unittest.TestCase):
             else:
                 self.assertGreater(grad.norm().item(),0)
 
-    def test_strict_load_across_all_versions(self):
-        for version in (1,2,3):
-            self.config.apmoe_version = version
+    def test_strict_load_across_prompt_modes(self):
+        for mode in ("matched_pair", "candidate_pair", "upper_layer"):
+            self.config.apmoe_mode = mode
             ref = DynaCLIP(self.config,TinyVideoCLIP(12)).eval()
             state = ref.state_dict()
-            if version == 1:
+            if mode == "matched_pair":
                 del state['apmoe_version']
             self.model.load_state_dict(state,strict=True)
             self.model.eval()
             with torch.no_grad():
                 a,b = self.model(self.batch),ref(self.batch)
                 torch.testing.assert_close(a['z_text_forward'],b['z_text_forward'],rtol=0,atol=0)
-            self.assertEqual(self.model.prompt_scale is None,version!=3)
+            self.assertEqual(self.model.prompt_scale is None,mode != "upper_layer")
 
 
 if __name__ == "__main__":

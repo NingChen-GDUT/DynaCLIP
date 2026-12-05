@@ -13,7 +13,7 @@ from torch.utils.data import RandomSampler, Subset
 
 import postpretrain_dynaclip as main_entry
 from experiments import tempo_full as trainer
-from experiments.run_benchmarks_v3 import arguments, completed_history
+from experiments.run_benchmarks import arguments, completed_history
 from package.datasets import charades, charadesego
 
 
@@ -21,7 +21,7 @@ class TestBenchmarkProtocol(unittest.TestCase):
     def test_main_defaults_and_epoch_loader(self):
         args = main_entry.build_parser().parse_args(['--data_root', 'unused', '--use_CL'])
         cfg = main_entry.update_config(OmegaConf.create(), args)
-        self.assertEqual((cfg.fuse_method, cfg.apmoe_version, cfg.lr, args.apmoe_lr), ('apmoe', 3, 5e-6, 2e-5))
+        self.assertEqual((cfg.fuse_method, cfg.apmoe_mode, cfg.lr, args.apmoe_lr), ('apmoe', 'upper_layer', 5e-6, 2e-5))
         args.batch_size = 8
         data = [{'index': torch.tensor(i), 'caps': torch.tensor([i]), 'cmasks': torch.ones(1),
                  'caps_swapped': torch.tensor([i]), 'cmasks_swapped': torch.ones(1)} for i in range(160)]
@@ -37,7 +37,7 @@ class TestBenchmarkProtocol(unittest.TestCase):
             self.assertTrue(path)
             self.assertEqual(sorted(r['index'].item() for b in loader for r in b), list(range(112)))
 
-    def test_v4_draw_mixes_the_same_eligible_pool(self):
+    def test_shuffled_curriculum_draw_mixes_the_same_eligible_pool(self):
         scores = np.linspace(0, 10, 3200)
         ordered = trainer.EpochCurriculum(42, 15)
         mixed = trainer.EpochCurriculum(42, 15, shuffle_order=True)
@@ -132,7 +132,7 @@ class TestCharadesIntegration(unittest.TestCase):
             for arm in ('none','apmoe'):
                 with self.subTest(dataset=ds, arm=arm):
                     torch.manual_seed(42)
-                    model = trainer.build_model(arm, version=3, device=device)
+                    model = trainer.build_model(arm, prompt_mode='upper_layer', device=device)
                     opt, _ = trainer.aligned_optimizer(model, 5e-6, 2e-5)
                     torch.backends.cuda.matmul.allow_tf32 = True
                     for size in (32, len(train) % 32):
