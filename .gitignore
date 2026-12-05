@@ -12,12 +12,17 @@ __pycache__/
 *.log
 *.pt
 *.pth
+*.pth.tmp
 *.ckpt
 *.safetensors
 *.bin
 *.npy
 *.npz
 /all_datasets/
+/tempo.zip
+/didemo.zip
+/charades.zip
+/charadesego.zip
 /bert-base-uncased/
 /external/requirements/
 /checkpoints/
