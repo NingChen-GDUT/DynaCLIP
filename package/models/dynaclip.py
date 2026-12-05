@@ -73,7 +73,7 @@ class DynaCLIP(APMoE):
 
     def get_batch_outputs(self, batch):
         if self.high_layer_prompt and self.fuse_method == "apmoe":
-            return self._v3_outputs(batch)
+            return self._upper_layer_outputs(batch)
         outputs = {}
         scores = []
         directions = [("forward", "")] if self.no_reverse else [("forward", ""), ("reverse", "_swapped")]
@@ -95,7 +95,7 @@ class DynaCLIP(APMoE):
             outputs["expert_scores"] = torch.cat(scores)
         return outputs
 
-    def _v3_outputs(self, batch):
+    def _upper_layer_outputs(self, batch):
         directions = [("forward", "")]
         if not self.no_reverse:
             directions.append(("reverse", "_swapped"))
@@ -108,8 +108,8 @@ class DynaCLIP(APMoE):
         context = self.model.forward_text_suffix(hidden, mask, pool)
         video = torch.cat([self.model.forward_video(vfeats=batch["vfeats"+suffix], vmasks=batch["vmasks"+suffix],
                             caps=batch["caps"], cmasks=batch["cmasks"]) for _, suffix in directions])
-        dynamic = self.dynamic_v3(video)
-        static, routing = self.static_v3(video, context)
+        dynamic = self.generate_dynamic_prompt(video)
+        static, routing = self.route_static_prompt(video, context)
         adapted = self.model.forward_text_suffix(hidden, mask, pool, self.prompt_scale * (dynamic + static))
         outputs = dict(expert_scores=routing)
         for name, values in (("hidden", hidden), ("mask", mask), ("pool", pool), ("context", context),
@@ -125,7 +125,7 @@ class DynaCLIP(APMoE):
             if not self.no_reverse:
                 # Change only the caption to isolate temporal sensitivity for a fixed video.
                 v, t = outputs["z_video_forward"], outputs["context_reverse"]
-                s, r = self.static_v3(v, t)
+                s, r = self.route_static_prompt(v, t)
                 rev = self.model.forward_text_suffix(outputs["hidden_reverse"], outputs["mask_reverse"],
                           outputs["pool_reverse"], self.prompt_scale * (outputs["dynamic_forward"] + s))
                 outputs["same_video_rev"] = rev
@@ -137,12 +137,12 @@ class DynaCLIP(APMoE):
             outputs["prompt_diagnostics"] = diagnostics
         return outputs
 
-    def _v3_scores(self, hidden, mask, pool, context, videos, dynamic, pair_batch_size, cosine=True):
+    def _upper_layer_pair_scores(self, hidden, mask, pool, context, videos, dynamic, pair_batch_size, cosine=True):
         """Condition each caption on its candidate; use dot products for NCE and cosine for retrieval."""
         candidates = len(videos)
         def score_chunk(q, c, h, ctx, v, pd):
-            static, _ = self.static_v3(v[c], ctx[q])
-            mixed = self.training and h.is_cuda and self.config.get('v3_suffix_bf16', False)
+            static, _ = self.route_static_prompt(v[c], ctx[q])
+            mixed = self.training and h.is_cuda and self.config.get('suffix_bf16', False)
             with torch.cuda.amp.autocast(dtype=torch.bfloat16) if mixed else nullcontext():
                 states = h[q].bfloat16() if mixed else h[q]
                 adapted = self.model.forward_text_suffix(states, mask[q, :h.size(1)], pool[q, :h.size(1)],
@@ -156,7 +156,7 @@ class DynaCLIP(APMoE):
         n = len(context) * candidates
         lengths = mask.sum(1).tolist()
         # Keep a bounded number of suffix activations. Recompute subsequent chunks on backward.
-        remaining_tokens = self.config.get('v3_saved_pair_tokens', 0)
+        remaining_tokens = self.config.get('saved_pair_tokens', 0)
         for start in range(0, n, pair_batch_size):
             stop = min(start + pair_batch_size, n)
             end = max(lengths[start//candidates:(stop-1)//candidates+1])
@@ -183,7 +183,7 @@ class DynaCLIP(APMoE):
                 if not self.no_reverse:
                     parts.append(outputs[key + "_reverse"])
                 return torch.cat(parts)
-            return self._v3_scores(gather("hidden"), gather("mask"), gather("pool"), gather("context"),
+            return self._upper_layer_pair_scores(gather("hidden"), gather("mask"), gather("pool"), gather("context"),
                                    video, gather("dynamic"), self.train_pair_batch_size, cosine=False)
         caps, masks, context = outputs["caps"], outputs["cmasks"], outputs["context_forward"]
         if not self.no_reverse:
@@ -245,8 +245,8 @@ class DynaCLIP(APMoE):
             # Remove trailing padding common to every query before candidate expansion.
             mask = padded("mask")
             width = int(mask.sum(-1).max())
-            similarities = self._v3_scores(padded("hidden")[:, :width], mask[:, :width], padded("pool")[:, :width],
-                          gather("context_forward"), unique, self.dynamic_v3(unique), pair_batch_size, cosine=True)[:, inverse]
+            similarities = self._upper_layer_pair_scores(padded("hidden")[:, :width], mask[:, :width], padded("pool")[:, :width],
+                          gather("context_forward"), unique, self.generate_dynamic_prompt(unique), pair_batch_size, cosine=True)[:, inverse]
             wins = None if self.no_reverse else (F.cosine_similarity(videos, gather("z_text_forward")) >
                                                   F.cosine_similarity(videos, gather("same_video_rev")))
             return similarities, wins

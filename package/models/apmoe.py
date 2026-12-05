@@ -1,8 +1,25 @@
 """Adaptive Prompt-based Mixture-of-Experts Module (APMoE), DynaCLIP section III-E."""
 
+from enum import IntEnum
+
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+
+class PromptMode(IntEnum):
+    """Stable checkpoint identifiers for the supported prompting strategies."""
+
+    MATCHED_PAIR = 1
+    CANDIDATE_PAIR = 2
+    UPPER_LAYER = 3
+
+    @classmethod
+    def from_config(cls, config, default):
+        name = config.get("apmoe_mode")
+        if name is not None:
+            return cls[name.upper()]
+        return cls(config.get("apmoe_version", default))
 
 
 class APMoE(nn.Module):
@@ -11,12 +28,12 @@ class APMoE(nn.Module):
     def __init__(self, config, model):
         super().__init__()
         self.model = model
-        # Version 1 checkpoints used a linear output and one prompt per matched pair.
-        version = config.get("apmoe_version", 2)
-        self.register_buffer("apmoe_version", torch.tensor(version, dtype=torch.long))
-        self.pair_conditioned = version >= 2
-        self.high_layer_prompt = version == 3
-        self.register_parameter("prompt_scale", nn.Parameter(torch.tensor(0.1)) if version == 3 else None)
+        mode = PromptMode.from_config(config, PromptMode.CANDIDATE_PAIR)
+        # Keep the on-disk buffer name so existing weights load strictly.
+        self.register_buffer("apmoe_version", torch.tensor(mode.value, dtype=torch.long))
+        self.pair_conditioned = mode != PromptMode.MATCHED_PAIR
+        self.high_layer_prompt = mode == PromptMode.UPPER_LAYER
+        self.register_parameter("prompt_scale", nn.Parameter(torch.tensor(0.1)) if self.high_layer_prompt else None)
         # APMoE settings
         self.fuse_method = config.get("fuse_method", "apmoe")
         self.moe_n_experts = config.get("moe_n_experts", 8)
@@ -79,11 +96,14 @@ class APMoE(nn.Module):
     def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
                               missing_keys, unexpected_keys, error_msgs):
         key = prefix + "apmoe_version"
-        version = int(state_dict.setdefault(key, torch.tensor(1)))
-        if version not in (1, 2, 3):
-            error_msgs.append(f"Unsupported APMoE version {version}")
-        self.pair_conditioned = version >= 2
-        self.high_layer_prompt = version == 3
+        mode_id = int(state_dict.setdefault(key, torch.tensor(PromptMode.MATCHED_PAIR.value)))
+        try:
+            mode = PromptMode(mode_id)
+        except ValueError:
+            error_msgs.append(f"Unsupported APMoE checkpoint mode {mode_id}")
+            return
+        self.pair_conditioned = mode != PromptMode.MATCHED_PAIR
+        self.high_layer_prompt = mode == PromptMode.UPPER_LAYER
         if self.high_layer_prompt and self.prompt_scale is None:
             self.prompt_scale = nn.Parameter(self.experts.new_tensor(0.1))
         elif not self.high_layer_prompt:
@@ -119,8 +139,8 @@ class APMoE(nn.Module):
         """Fuse the visual prompt with the probability-weighted top-k static experts (Eq. 10)."""
         if self.high_layer_prompt:
             v, t = routing_features.chunk(2, dim=-1)
-            dynamic = self.dynamic_v3(video_features)
-            static, scores = self.static_v3(v, t)
+            dynamic = self.generate_dynamic_prompt(video_features)
+            static, scores = self.route_static_prompt(v, t)
             return self.prompt_scale * (dynamic + static), scores
         dynamic = self.dynamic_prompt_generator(video_features).reshape(-1, self.prompt_length, self.d_model)
         if self.pair_conditioned:
@@ -130,10 +150,10 @@ class APMoE(nn.Module):
         static = (self.experts[indices] * weights[:, :, None, None]).sum(dim=1)
         return dynamic + static, scores
 
-    def dynamic_v3(self, v):
+    def generate_dynamic_prompt(self, v):
         return F.gelu(self.mapper(F.normalize(v, dim=-1))).reshape(-1, self.prompt_length, self.d_model)
 
-    def static_v3(self, v, t):
+    def route_static_prompt(self, v, t):
         scores = self.cross_modal_routing_network(torch.cat((F.normalize(v, dim=-1), F.normalize(t, dim=-1)), -1))
         weights, indices = scores.topk(self.moe_top_k, dim=-1)
         weights = weights / weights.sum(-1, keepdim=True).clamp_min(1e-8)
