@@ -16,6 +16,7 @@ import package.datasets as datasets
 import package.datasets_CL as datasets_CL
 from package.utils.log import print_update, print_retrieval_metrics_for_csv
 from package.curriculum_learning import CurriculumLearningModule
+from package.models.apmoe import PromptMode
 from package.models.dynaclip import DynaCLIP
 from package.metrics.retrieval import compute_metrics
 from experiments.tempo_full import (EpochCurriculum, aligned_optimizer, atomic_checkpoint,
@@ -72,10 +73,10 @@ def check_args(args):
 
 
 def update_config(config, args):
-    config.apmoe_version = args.apmoe_version
+    config.apmoe_mode = args.apmoe_mode
     config.train_pair_batch_size = args.pair_batch_size
-    config.v3_suffix_bf16 = True
-    config.v3_saved_pair_tokens = 32768
+    config.suffix_bf16 = True
+    config.saved_pair_tokens = 32768
     config.lr = args.lr
     # config.contrastive_lambda = args.w_contrastive
     config.contrastive_lambda = 1.0
@@ -372,7 +373,8 @@ def build_parser():
     )
     parser.add_argument("--pair_batch_size", type=int, default=128,
                         help="Number of query-video pairs per forward pass during APMoE retrieval evaluation")
-    parser.add_argument("--apmoe_version", type=int, choices=(1, 2, 3), default=3)
+    parser.add_argument("--apmoe-mode", choices=[mode.name.lower() for mode in PromptMode],
+                        default="upper_layer", help="Where and how to condition text on the video")
     parser.add_argument("--apmoe_lr", type=float, default=2e-5)
     parser.add_argument("--growth_interval_epochs", type=int, default=15)
     return parser
