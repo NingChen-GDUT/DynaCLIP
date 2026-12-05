@@ -1,0 +1,16 @@
+# Install the CUDA or CPU build of PyTorch and torchvision before this file.
+torch==1.12.1
+torchvision==0.13.1
+transformers==3.4.0
+omegaconf==2.0.6
+pytorch-lightning==1.8.6
+torchmetrics==1.5.2
+protobuf==3.20.3
+numpy==1.24.3
+pandas==1.5.3
+PyYAML==6.0.2
+tqdm==4.67.1
+termcolor==2.2.0
+editdistance==0.6.2
+wandb==0.13.3
+matplotlib==3.7.5
