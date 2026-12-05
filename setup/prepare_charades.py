@@ -35,7 +35,10 @@ def prepare(directory):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Reads splits_public/ in each dataset and writes loader files under initial_release_data/.",
+    )
     parser.add_argument("data_root", type=Path, help="Directory containing the extracted archives")
     parser.add_argument("datasets", nargs="+", choices=["Charades", "CharadesEgo"])
     args = parser.parse_args()
