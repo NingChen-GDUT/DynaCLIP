@@ -29,8 +29,8 @@ def arm_directory(dataset, arm):
 
 
 def arguments(dataset, arm, train_only=True):
-    return SimpleNamespace(dataset=dataset, arm=arm, output=arm_directory(dataset, arm), v4=True,
-                           v3=False, legacy=False, resume=True, train_only=train_only, benchmark=False)
+    return SimpleNamespace(dataset=dataset, arm=arm, output=arm_directory(dataset, arm), validation_selected=True,
+                           fixed_epoch=False, legacy=False, resume=True, train_only=train_only, benchmark=False)
 
 
 @contextmanager
@@ -93,11 +93,11 @@ def test_arm(args, history):
     if completed_test(args, history):
         print('Test complete, skipping', args.dataset, args.arm, flush=True)
         return
-    evaluate_selected(args.output, build_model(args.arm, version=3), protocol, history)
+    evaluate_selected(args.output, build_model(args.arm, prompt_mode='upper_layer'), protocol, history)
 
 
 def subprocess_stage(dataset, arm, stage):
-    cmd = [sys.executable, '-u', '-m', 'experiments.run_benchmarks_v3',
+    cmd = [sys.executable, '-u', '-m', 'experiments.run_benchmarks',
            '--dataset', dataset, '--arm', arm, '--stage', stage]
     print('Starting', dataset, arm, stage, flush=True)
     subprocess.run(cmd, check=True, cwd=str(ROOT))
@@ -249,7 +249,7 @@ def launch(job, device, cap):
     path = folder.parent / (job.arm + '.log')
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=device, BENCHMARK_ALLOCATOR_BYTES=str(cap),
                BENCHMARK_MEMORY_REPORT=str(report))
-    cmd = [sys.executable, '-u', '-m', 'experiments.run_benchmarks_v3',
+    cmd = [sys.executable, '-u', '-m', 'experiments.run_benchmarks',
            '--dataset', job.dataset, '--arm', job.arm, '--stage', job.stage]
     with path.open('a', buffering=1) as log:
         print(f'\n{time.strftime("%F %T")} {job.stage} GPU {device}, allocator limit {cap/GB:.2f} GB', file=log)
@@ -276,7 +276,7 @@ def stage_done(job):
 
 def parallel_run(devices, workers):
     with ExitStack() as locks:
-        locks.enter_context(stage_lock(ROOT / 'results/.all_benchmarks_v3.lock'))
+        locks.enter_context(stage_lock(ROOT / 'results/.all_benchmarks.lock'))
         for ds in BENCHMARKS:
             locks.enter_context(stage_lock(arm_directory(ds, 'none').parent / '.serial.lock'))
         run_slots(devices, workers)
@@ -326,7 +326,7 @@ def run_slots(devices, workers):
                     summaries[ds] = summarize_dataset(ds)
                     print('COMPARISON', ds, flush=True)
             if len(summaries) == len(BENCHMARKS):
-                atomic_json(summaries, ROOT / 'results/all_benchmarks_v3_summary.json')
+                atomic_json(summaries, ROOT / 'results/all_benchmarks_summary.json')
                 return
             now = time.monotonic()
             for device in preferred:
@@ -409,9 +409,9 @@ def main():
     if args.run_all:
         if args.arm or args.stage != 'train':
             parser.error('--run-all runs both arms and both stages')
-        with stage_lock(ROOT / 'results/.all_benchmarks_v3.lock'):
+        with stage_lock(ROOT / 'results/.all_benchmarks.lock'):
             summaries = {ds: run_dataset(ds) for ds in BENCHMARKS}
-            atomic_json(summaries, ROOT / 'results/all_benchmarks_v3_summary.json')
+            atomic_json(summaries, ROOT / 'results/all_benchmarks_summary.json')
     elif not args.arm:
         run_dataset(args.dataset)
     elif args.stage == 'train':

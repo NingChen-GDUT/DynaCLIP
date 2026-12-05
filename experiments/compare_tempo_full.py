@@ -8,6 +8,7 @@ import torch
 
 # The training command saves its resumable policy object with the __main__ module.
 from experiments.tempo_full import BATCH, EPOCHS, ROOT, EpochCurriculum, atomic_json, build_model, evaluate
+from package.models.apmoe import PromptMode
 from package.datasets.tempo import load_dataset
 
 
@@ -42,7 +43,7 @@ def evaluate_endpoints(root):
         out = root / arm
         ck = torch.load(out / 'latest.pth', map_location='cpu')
         assert ck['epoch'] == EPOCHS and ck['protocol']['arm'] == arm and ck['history'] == rows
-        model = build_model(arm, ck['protocol'].get('apmoe_version', 1))
+        model = build_model(arm, PromptMode.from_config(ck['protocol'], PromptMode.MATCHED_PAIR).name.lower())
         model.load_state_dict(ck['model_state_dict'], strict=True)
         record = dict(protocol=ck['protocol'], epoch=EPOCHS, first_step=ck['first_step'],
                       total_steps=sum(r['steps'] for r in rows))
@@ -74,17 +75,18 @@ def compare(root):
         previous = off['test'][n]
         comparison[n] = {'off': previous, 'on': metrics,
                          'on_minus_off': {k: round(v - previous[k], 8) for k, v in metrics.items()}}
-    corrected = on['protocol'].get('apmoe_version', 1) == 2
+    mode = PromptMode.from_config(on['protocol'], PromptMode.MATCHED_PAIR)
+    pair_conditioned = mode != PromptMode.MATCHED_PAIR
     result = dict(epochs=EPOCHS, steps_per_arm=on['total_steps'],
                   training_examples_seen_per_arm=BATCH * on['total_steps'],
                   seed=on['protocol']['seed'], base_sha256=on['protocol']['initial_sha256'],
                   test=comparison,
                   adapter_implementation={
-                      'dynamic_prompt': 'Linear, GELU, Linear, GELU' if corrected else 'Linear, GELU, Linear',
+                      'dynamic_prompt': 'Linear, GELU, Linear, GELU' if pair_conditioned else 'Linear, GELU, Linear',
                       'training': ('Candidate-specific prompt for every positive and negative, including reversals'
-                                   if corrected else 'One prompt per matched pair, reused for negatives'),
+                                   if pair_conditioned else 'One prompt per matched pair, reused for negatives'),
                       'evaluation': 'Recompute prompted text for each candidate video, including negatives',
-                      'regularization': '0.01 * importance variance/mean - 0.1 * routing entropy',
+                      'regularization': f'0.01 * importance variance/mean - {0.001 if mode == PromptMode.UPPER_LAYER else 0.1} * routing entropy',
                   })
     save_validation_curves(histories, root / 'validation.png')
     # Export standalone weight files which do not require the curriculum or its optimizer.

@@ -34,9 +34,9 @@ ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / 'external/requirements/fairseq/runs/retri/videoclip/checkpoint_best.pt'
 BATCH, EPOCHS, SEED = 32, 50, 42
 BENCHMARKS = {
-    'tempo': ('tempo_v4_bestgm_seed42', (28427, 1000, 1000), 50, load_dataset),
-    'charades': ('charades_v3_seed42', (99928, 1000, 1000), 10, load_charades),
-    'charadesego': ('charadesego_v3_seed42', (155306, 1000, 420), 10, load_charadesego),
+    'tempo': ('tempo_seed42', (28427, 1000, 1000), 50, load_dataset),
+    'charades': ('charades_seed42', (99928, 1000, 1000), 10, load_charades),
+    'charadesego': ('charadesego_seed42', (155306, 1000, 420), 10, load_charadesego),
 }
 PROTOCOL = {
     'initial_checkpoint': str(BASE), 'initial_sha256': 'ca66e20b6cc49b7b11155fefd0dbf812eeb3e85813ebe79f332d2d78e090ab30',
@@ -113,16 +113,16 @@ def aligned_optimizer(model, lr, adapter_lr, adapter_decay=0.05):
     return opt, torch.optim.lr_scheduler.MultiStepLR(opt, milestones=[20, 30], gamma=0.5)
 
 
-def build_model(arm, version=2, device='cuda'):
+def build_model(arm, prompt_mode='candidate_pair', device='cuda'):
     cfg = load_config(SimpleNamespace(taskconfig=str(ROOT / 'external/fairseq/examples/MMPT/projects/retri/videoclip/test_vtt_zs.yaml')))
     cfg.dataset.bert_name = str(ROOT / 'bert-base-uncased')
     cfg.moe_n_experts, cfg.moe_top_k, cfg.prompt_length = 16, 4, 10
     cfg.fuse_method, cfg.batch_size, cfg.contrastive_lambda = arm, BATCH, 1.
-    cfg.apmoe_version = version
-    if version == 3:
+    cfg.apmoe_mode = prompt_mode
+    if prompt_mode == 'upper_layer':
         cfg.train_pair_batch_size = 128
-        cfg.v3_suffix_bf16 = True
-        cfg.v3_saved_pair_tokens = 32768
+        cfg.suffix_bf16 = True
+        cfg.saved_pair_tokens = 32768
     backbone = MMFusionSeparate(cfg)
     raw = torch.load(BASE, map_location='cpu')['model']
     state = {k[len('mmmodel.'):] if k.startswith('mmmodel.') else k: v for k, v in raw.items()}
@@ -299,14 +299,14 @@ def evaluate(model, data, full, check_signal=False):
 
 def training_protocol(args):
     protocol = dict(PROTOCOL, arm=args.arm)
-    if args.v3 or args.v4:
-        protocol.update(apmoe_version=3, optimizer='AdamW', weight_decay=0.05, adapter_lr=5e-5,
+    if args.fixed_epoch or args.validation_selected:
+        protocol.update(apmoe_mode='upper_layer', optimizer='AdamW', weight_decay=0.05, adapter_lr=5e-5,
                         adapter_weight_decay=0.01, lr_milestones=[20, 30], lr_gamma=0.5, growth_interval_epochs=12,
                         split_layer=10, train_pairs='all forward/reversed captions x all forward/reversed candidates; raw dot product for NCE, cosine similarity for retrieval and time-order evaluation',
                         regularization=dict(balance=0.01, negative_entropy=0.001),
                         precision='FP32 parameters/AdamW, TF32 training matmul, BF16 candidate suffix matmuls, IEEE FP32 evaluation',
                         validation_signal_epochs=[1,12,20,30,50])
-        if args.v4:
+        if args.validation_selected:
             folder, sizes, epochs, _ = BENCHMARKS[args.dataset]
             protocol.update(dataset=args.dataset, run=folder, split_sizes=list(sizes), epochs=epochs,
                             adapter_lr=2e-5, adapter_weight_decay=0.05, growth_interval_epochs=15,
@@ -321,7 +321,7 @@ def training_protocol(args):
                                 evaluation='temporal validation and test splits; drop_last and full test',
                                 temporal_negative='swap events, preserve before/after')
     elif not args.legacy:
-        protocol.update(apmoe_version=2, lr_milestones=[20, 30], lr_gamma=0.5,
+        protocol.update(apmoe_mode='candidate_pair', lr_milestones=[20, 30], lr_gamma=0.5,
                         train_pairs='all forward/reversed captions x all forward/reversed candidates; raw dot product for NCE, cosine for evaluation',
                         validation_gate='At epochs 1, 4, 12: correct-caption R1 above the 95th percentile of cyclic permutations on 128 videos; lower bound of video-cluster 95% CI for Atime above 50%')
     return protocol
@@ -331,7 +331,7 @@ def run(args):
     out = args.output.resolve()
     out.mkdir(exist_ok=True, parents=True)
     protocol = training_protocol(args)
-    modern = args.v3 or args.v4
+    modern = args.fixed_epoch or args.validation_selected
     dataset = protocol.get('dataset', 'tempo')
     _, sizes, epochs, load_split = BENCHMARKS[dataset]
     if (out / 'protocol.json').exists():
@@ -349,7 +349,7 @@ def run(args):
     np.random.seed(SEED)
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
-    model = build_model(args.arm, version=protocol.get('apmoe_version', 1))
+    model = build_model(args.arm, prompt_mode=protocol.get('apmoe_mode', 'matched_pair'))
     scheduler = None
     if modern:
         opt, scheduler = aligned_optimizer(model, protocol['lr'], protocol['adapter_lr'], protocol['adapter_weight_decay'])
@@ -357,7 +357,7 @@ def run(args):
         opt = torch.optim.Adam((p for p in model.parameters() if p.requires_grad), lr=5e-6)
     cl = sampler = None
     if dataset == 'tempo':
-        cl = EpochCurriculum(SEED, protocol['growth_interval_epochs'], shuffle_order=args.v4)
+        cl = EpochCurriculum(SEED, protocol['growth_interval_epochs'], shuffle_order=args.validation_selected)
         train = load_scored_dataset(data_root, clr=1., mode='train', train_use_CL=True)
         scores = np.array([r['Total Score'] for r in train.data])
         assert all(abs(r['Total Score'] - 0.5 * (r['similarity_score'] + r['Abstraction_Score'])) < 1e-6 for r in train.data)
@@ -384,7 +384,7 @@ def run(args):
         torch.set_rng_state(ck['cpu_rng'])
         torch.cuda.set_rng_state(ck['gpu_rng'])
         del ck
-        if args.v4:
+        if args.validation_selected:
             # latest is committed first: recover a best/history write interrupted after that rename.
             save_selected(model, history, protocol, out)
             atomic_json(history, out / 'history.json')
@@ -472,7 +472,7 @@ def run(args):
         signal = epoch in protocol['validation_signal_epochs'] if modern else not args.legacy
         val_counts = evaluate(model, val, full=dataset != 'tempo', check_signal=signal)
         validation = val_counts[str(protocol.get('validation_count', 992))]
-        if args.v4:
+        if args.validation_selected:
             validation['GM'] = validation_key(validation)[1]
         reward = cl.feedback(trajectory, validation) if cl is not None else None
         history.append(dict(epoch=epoch, steps=len(loader), tier_counts=tier_counts,
@@ -483,14 +483,14 @@ def run(args):
             history[-1].update(train_total_loss=loss_sum/len(loader), train_contrastive_loss=contrastive_sum/len(loader),
                                train_routing_loss=routing_sum/len(loader), group_lrs=[g['lr'] for g in opt.param_groups])
             scheduler.step()
-        if args.v4:
+        if args.validation_selected:
             history[-1]['best_epoch'] = best_epoch(history)
         torch.save(dict(protocol=protocol, epoch=epoch, model_state_dict=model.state_dict(), optimizer_state_dict=opt.state_dict(),
                         scheduler_state_dict=scheduler.state_dict() if scheduler is not None else None,
                         curriculum=cl, history=history, first_step=audit, np_rng=np.random.get_state(),
                         cpu_rng=torch.get_rng_state(), gpu_rng=torch.cuda.get_rng_state()), out / 'latest.tmp')
         os.replace(out / 'latest.tmp', checkpoint)
-        if args.v4:
+        if args.validation_selected:
             save_selected(model, history, protocol, out)
         atomic_json(history, out / 'history.json')
         print('EPOCH', json.dumps(history[-1]), flush=True)
@@ -500,7 +500,7 @@ def run(args):
                 return
     if args.train_only:
         return
-    if args.v4:
+    if args.validation_selected:
         evaluate_selected(out, model, protocol, history)
         return
     test = load_dataset(data_root, mode='test', subset='temporal_1k')
@@ -511,7 +511,7 @@ def run(args):
     print('FINAL', json.dumps(record), flush=True)
 
 
-V3_ROOT = ROOT / 'results/tempo_aligned_v3_seed42'
+FIXED_EPOCH_ROOT = ROOT / 'results/tempo_fixed_epoch_seed42'
 
 
 def evaluate_selected(out, model, protocol, history):
@@ -539,16 +539,16 @@ def evaluate_selected(out, model, protocol, history):
     print(dataset, protocol['arm'], 'test endpoints', record['test'], flush=True)
 
 
-def serial_v3():
+def serial_fixed_epoch():
     """Use a fresh CUDA process per arm; only evaluate after both trainers exit successfully."""
     from experiments.compare_tempo_full import evaluate_endpoints, save_validation_curves
     for arm in ('none', 'apmoe'):
-        subprocess.run([sys.executable, '-u', '-m', 'experiments.tempo_full', '--v3', '--train-only',
-                        '--arm', arm, '--output', str(V3_ROOT/arm)], check=True)
-    evaluate_endpoints(V3_ROOT)
+        subprocess.run([sys.executable, '-u', '-m', 'experiments.tempo_full', '--fixed-epoch', '--train-only',
+                        '--arm', arm, '--output', str(FIXED_EPOCH_ROOT/arm)], check=True)
+    evaluate_endpoints(FIXED_EPOCH_ROOT)
     histories, tests = {}, {}
     for arm in ('none', 'apmoe'):
-        folder = V3_ROOT / arm
+        folder = FIXED_EPOCH_ROOT / arm
         histories[arm] = json.loads((folder/'history.json').read_text())
         tests[arm] = json.loads((folder/'test.json').read_text())
     assert all([x['epoch'] for x in h] == list(range(1,51)) for h in histories.values())
@@ -558,46 +558,46 @@ def serial_v3():
     for n in ('992','1000'):
         off, on = (tests[a]['test'][n] for a in ('none','apmoe'))
         comparison[n] = dict(off=off, on=on, on_minus_off={k:on[k]-v for k,v in off.items()})
-    save_validation_curves(histories, V3_ROOT/'validation.png')
+    save_validation_curves(histories, FIXED_EPOCH_ROOT/'validation.png')
     atomic_json(dict(seed=SEED, epochs=EPOCHS, steps_per_arm=37992, validation=histories,
-                     plot='validation.png', test=comparison), V3_ROOT/'comparison.json')
+                     plot='validation.png', test=comparison), FIXED_EPOCH_ROOT/'comparison.json')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm', choices=['apmoe', 'none'])
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--v3', action='store_true')
-    parser.add_argument('--serial-v3', action='store_true')
-    parser.add_argument('--v4', action='store_true')
-    parser.add_argument('--serial-v4', action='store_true')
+    parser.add_argument('--fixed-epoch', action='store_true')
+    parser.add_argument('--serial-fixed-epoch', action='store_true')
+    parser.add_argument('--validation-selected', action='store_true')
+    parser.add_argument('--serial-validation-selected', action='store_true')
     parser.add_argument('--benchmark', action='store_true')
     parser.add_argument('--resume', action='store_true')
-    parser.add_argument('--legacy', action='store_true', help='Reproduce version 1 pairing and constant learning rate.')
+    parser.add_argument('--legacy', action='store_true', help='Use matched-pair prompting and constant learning rate.')
     parser.add_argument('--train-only', action='store_true', help='Withhold test evaluation until the paired run is ready.')
     args = parser.parse_args()
-    if (args.v3 or args.serial_v3) and os.environ.get('CUDA_VISIBLE_DEVICES') != '0':
-        parser.error('Historical v3 requires CUDA_VISIBLE_DEVICES=0')
-    if args.v4 or args.serial_v4:
+    if (args.fixed_epoch or args.serial_fixed_epoch) and os.environ.get('CUDA_VISIBLE_DEVICES') != '0':
+        parser.error('The fixed-epoch protocol requires CUDA_VISIBLE_DEVICES=0')
+    if args.validation_selected or args.serial_validation_selected:
         device = os.environ.setdefault('CUDA_VISIBLE_DEVICES', '0')
         if not device or ',' in device or (device != '0' and torch.cuda.mem_get_info(0)[0] < 12_000_000_000):
             parser.error('Select one GPU; secondary devices require at least 12 GB free')
-        if args.legacy or args.v3 or args.serial_v3 or args.benchmark:
+        if args.legacy or args.fixed_epoch or args.serial_fixed_epoch or args.benchmark:
             parser.error('Choose a single training protocol')
-        from experiments.run_benchmarks_v3 import run_dataset, train_arm, arm_directory
-        if args.serial_v4:
+        from experiments.run_benchmarks import run_dataset, train_arm, arm_directory
+        if args.serial_validation_selected:
             run_dataset('tempo')
         else:
             if not args.arm or (args.output and args.output.resolve() != arm_directory('tempo', args.arm)):
-                parser.error('--v4 requires --arm and its dedicated output directory')
+                parser.error('--validation-selected requires --arm and its dedicated output directory')
             train_arm('tempo', args.arm, train_only=args.train_only)
-    elif args.serial_v3:
-        serial_v3()
+    elif args.serial_fixed_epoch:
+        serial_fixed_epoch()
     else:
         if not args.arm or not args.output:
             parser.error('--arm and --output are required')
-        if args.v3 and (args.legacy or args.output.resolve() != V3_ROOT/args.arm):
-            parser.error('v3 requires its dedicated output directory and protocol')
-        if args.benchmark and (not args.v3 or args.arm != 'apmoe' or args.resume):
-            parser.error('The benchmark requires fresh --v3 --arm apmoe')
+        if args.fixed_epoch and (args.legacy or args.output.resolve() != FIXED_EPOCH_ROOT/args.arm):
+            parser.error('The fixed-epoch protocol requires its dedicated output directory and protocol')
+        if args.benchmark and (not args.fixed_epoch or args.arm != 'apmoe' or args.resume):
+            parser.error('The benchmark requires fresh --fixed-epoch --arm apmoe')
         run(args)
