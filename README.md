@@ -3,7 +3,7 @@
 **Ning Chen, Xingming Liao, Chengzhong Lin, Zhuowei Wang, Peijian Zeng**  
 Guangdong University of Technology · IEEE International Conference on Data Mining (ICDM), 2025
 
-[Paper (DOI)](https://doi.org/10.1109/ICDM65498.2025.00019) · [Scored TEMPO training set](data/tempo/tempoTL+didemo+CL_train.json.gz) · [Benchmark results](#benchmark-results) · [Downloads](#downloads) · [Reproduce the experiments](#training-and-evaluation) · [Citation](#citation)
+[Paper (DOI)](https://doi.org/10.1109/ICDM65498.2025.00019) · [Scored TEMPO training set](data/tempo/tempoTL+didemo+CL_train.json.gz) · [Benchmark results](#benchmark-results) · [Downloads](#downloads) · [Training and evaluation](#training-and-evaluation) · [Citation](#citation)
 
 DynaCLIP learns to distinguish the order of events in video. For example, “sit before standing” and “stand before sitting” describe the same actions but match different videos. DynaCLIP combines a curriculum based on caption difficulty with soft prompts conditioned on each candidate video and query.
 
@@ -19,13 +19,7 @@ DynaCLIP learns to distinguish the order of events in video. For example, “sit
 
 The release includes **28,427 training annotations from 3,904 distinct videos**. Each JSON record contains the caption, video ID, event pair, temporal annotations and three score fields. The scores are precomputed. [Download the training annotations (.json.gz, 5.3 MiB)](data/tempo/tempoTL+didemo+CL_train.json.gz)
 
-| JSON field | Meaning | Observed range |
-| --- | --- | ---: |
-| `Abstraction_Score` | Abstractness of the action expressed in the caption | 0–10 |
-| `similarity_score` | Semantic similarity score | 2–9 |
-| `Total Score` | Arithmetic mean of the two scores, used to order examples in the curriculum | 2–9 |
-
-For example, annotation `before_42895` has an abstractness score of 3 and a similarity score of 4, giving a curriculum score of 3.5. To install the annotations at the path read by the trainer, run these commands from the repository root.
+The [annotation guide](data/tempo/README.md) describes the score fields and the number of examples in each difficulty tier. To install the annotations at the path read by the trainer, run these commands from the repository root.
 
 ```sh
 annotation_dir=all_datasets/Tempo/TEMPO/initial_release_data/CL_data
@@ -36,18 +30,24 @@ echo "851ef2f9a2d4ac530de6e3877a5c6f88449b15a8ac36e1340bf22756662a9e83  $annotat
 
 ## Benchmark results
 
-These are the **seed-42 reproduction runs from this release**. Each row reports the full test split using that arm's validation-selected epoch. Both arms start from the same pretrained VideoCLIP weights. On TEMPO both arms use CL and APPO. On Charades and CharadesEgo both arms train on the full shuffled split.
+Table I of the [ICDM paper](https://doi.org/10.1109/ICDM65498.2025.00019) reports text-to-video retrieval and temporal ordering on three test sets. R@1 is recall at rank one, MedR is the median retrieval rank, and A<sub>time</sub> measures how often the video scores higher with the original caption than with the reversed event order.
 
-| Dataset | Test examples | APMoE | Selected epoch | R@1 (%) ↑ | R@5 (%) ↑ | R@10 (%) ↑ | Median rank ↓ | A-time (%) ↑ | GM ↑ |
-| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| TEMPO v4 | 1,000 | Off | 20 | 8.244 | 36.069 | 51.969 | 9 | 63.00 | 10.35 |
-| TEMPO v4 | 1,000 | On | 25 | 8.244 | 33.787 | 51.859 | 10 | 64.40 | 10.90 |
-| Charades v3 | 1,000 | Off | 9 | 4.894 | 15.451 | 22.841 | 48 | 80.80 | 12.28 |
-| Charades v3 | 1,000 | On | 8 | 4.511 | 14.971 | 23.225 | 51 | 80.90 | 11.81 |
-| CharadesEgo v3 | 420 | Off | 1 | 8.597 | 22.851 | 33.484 | 27 | 67.38 | 12.22 |
-| CharadesEgo v3 | 420 | On | 5 | 7.014 | 20.814 | 27.149 | 37 | 70.48 | 11.98 |
+| Dataset | Method | R@1 (%) ↑ | MedR ↓ | A<sub>time</sub> (%) ↑ |
+| --- | --- | ---: | ---: | ---: |
+| TEMPO | Zero-shot | 4.0 | 46.0 | 52.7 |
+| TEMPO | TACT | 6.9 | 13.0 | 66.0 |
+| TEMPO | DynaCLIP<sup>∗</sup> | 7.5 | 11.0 | 51.4 |
+| TEMPO | DynaCLIP<sup>†</sup> | 7.4 | 11.5 | 67.5 |
+| Charades | Zero-shot | 1.3 | 164.5 | 57.5 |
+| Charades | TACT | 5.2 | 42.0 | 83.1 |
+| Charades | DynaCLIP<sup>∗</sup> | 5.8 | 41.0 | 81.9 |
+| Charades | DynaCLIP<sup>†</sup> | 5.6 | 46.0 | 85.4 |
+| CharadesEgo | Zero-shot | 1.3 | 61.0 | 56.3 |
+| CharadesEgo | TACT | 6.5 | 39.0 | 70.0 |
+| CharadesEgo | DynaCLIP<sup>∗</sup> | 7.6 | 32.5 | 67.1 |
+| CharadesEgo | DynaCLIP<sup>†</sup> | 7.8 | 29.0 | 71.4 |
 
-**A-time** is the percentage of examples for which the video scores higher with its correct caption than with the event order reversed. The runner computes **GM** as `sqrt(R@1 × max(A-time − 50, 0))`, using percentage values. CharadesEgo shows the largest change in temporal accuracy (+3.10 percentage points) and a decrease in R@1 (−1.58 points).
+The paper uses <sup>∗</sup> for the configuration with all loss coefficients set to zero and <sup>†</sup> for the model fine-tuned with coefficients selected for the dataset. The [downstream and ablation results](docs/results.md) reproduce Tables II and III, including the TEMPO comparisons for CL, APMoE and CL + APPO.
 
 ## Getting started
 
@@ -109,19 +109,19 @@ curl -fL --retry 3 https://dl.fbaipublicfiles.com/MMPT/retri/videoclip/checkpoin
 Run the TEMPO comparison on one GPU. The runner trains `none` and `apmoe` for 50 epochs each, then evaluates both the validation-selected and final checkpoints. Charades and CharadesEgo use 10 epochs per arm.
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 python -m experiments.run_benchmarks_v3 --dataset tempo
+CUDA_VISIBLE_DEVICES=0 python -m experiments.run_benchmarks --dataset tempo
 ```
 
 To run all three datasets and generate the combined summary, use the suite command.
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 python -m experiments.run_benchmarks_v3 --run-all
+CUDA_VISIBLE_DEVICES=0 python -m experiments.run_benchmarks --run-all
 ```
 
-Each dataset produces a `comparison.json` under `results/`. The suite writes `results/all_benchmarks_v3_summary.json`. To run just the test stage for an arm after completing its training on the same checkout, use the command below.
+Each dataset produces a `comparison.json` under `results/`. The suite writes `results/all_benchmarks_summary.json`. To run just the test stage for an arm after completing its training on the same checkout, use the command below.
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 python -m experiments.run_benchmarks_v3 --dataset tempo --arm apmoe --stage test
+CUDA_VISIBLE_DEVICES=0 python -m experiments.run_benchmarks --dataset tempo --arm apmoe --stage test
 ```
 
 Run the regression tests on CPU. The Charades integration test also uses the local datasets and pretrained inputs listed above.
