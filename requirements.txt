@@ -1,4 +1,5 @@
-# Install the CUDA or CPU build of PyTorch and torchvision before this file.
+# Environment used for the benchmarks: Python 3.8.8 and pip 23.0.
+# Install the matching PyTorch and torchvision wheels first (see Getting started in README.md).
 torch==1.12.1
 torchvision==0.13.1
 transformers==3.4.0
